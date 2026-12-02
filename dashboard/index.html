@@ -7831,7 +7831,11 @@ function MasterSidebar({ section, setSection, open, onClose, syncStatus, onRefre
     ["admin", "Administración", "#64748B"],
   ];
   const ONLY = (typeof window !== "undefined" && window.__MODULO) || "";
-  const VISIBLE = SECTIONS.filter((x) => (allowed || []).includes(x[0]) && (!ONLY || x[0] === ONLY));
+  const OBR_KEYS = ["materiales", "construccion", "pagos"];
+  const VISIBLE = SECTIONS.filter((x) => (allowed || []).includes(x[0]) && (!ONLY || x[0] === ONLY))
+    .filter((x) => ONLY || !["construccion", "pagos"].includes(x[0]))
+    .map((x) => (!ONLY && x[0] === "materiales" ? ["materiales", "Obra e Ingeniería", "#7C3AED"] : x));
+  const isActiveKey = (key) => section === key || (!ONLY && key === "materiales" && OBR_KEYS.includes(section));
   return (
     <Fragment>
       {open && <div className="fixed inset-0 z-30 sm:hidden no-print" style={{ background: "rgba(0,0,0,0.4)" }} onClick={onClose} />}
@@ -7846,7 +7850,7 @@ function MasterSidebar({ section, setSection, open, onClose, syncStatus, onRefre
         </div>
         <nav className="px-3 space-y-1">
           {VISIBLE.map(([key, label, dot]) => (
-            <button key={key} onClick={() => { setSection(key); onClose && onClose(); }} className="w-full text-left px-3 py-2 rounded text-sm" style={{ background: section === key ? "linear-gradient(90deg," + dot + "55," + dot + "11)" : "transparent", color: section === key ? "#fff" : "rgba(255,255,255,0.75)", borderLeft: "4px solid " + (section === key ? dot : dot + "66"), fontWeight: section === key ? 600 : 400 }}>
+            <button key={key} onClick={() => { setSection(key); onClose && onClose(); }} className="w-full text-left px-3 py-2 rounded text-sm" style={{ background: isActiveKey(key) ? "linear-gradient(90deg," + dot + "55," + dot + "11)" : "transparent", color: isActiveKey(key) ? "#fff" : "rgba(255,255,255,0.75)", borderLeft: "4px solid " + (section === key ? dot : dot + "66"), fontWeight: section === key ? 600 : 400 }}>
               {label}{key === "chat" && chatUnread > 0 && <span style={{ marginLeft: 8, background: "#EF4444", color: "#fff", borderRadius: 99, fontSize: 11, padding: "1px 7px", fontWeight: 700 }}>{chatUnread}</span>}
             </button>
           ))}
@@ -8121,6 +8125,12 @@ function App({ user, onLogout, onPasswordChanged }) {
         </div>
         <main className="flex-1 overflow-y-auto">
           <div className={section === "chat" ? "" : "p-4 sm:p-8"}>
+            {!ONLY && ["materiales", "construccion", "pagos"].includes(section) && (
+              <div className="no-print mb-4 flex items-center gap-3 flex-wrap">
+                <span className="text-xs font-semibold" style={{ color: "var(--text-400)", textTransform: "uppercase", letterSpacing: ".06em" }}>Obra e Ingeniería</span>
+                <SubTabs tabs={[["materiales", "Planos y materiales"], ["construccion", "Construcción"], ["pagos", "Pagos de construcción"]].filter((t) => allowed.includes(t[0]))} active={section} onChange={setSection} />
+              </div>
+            )}
             {BANNERS[section] && <ModuleBanner title={BANNERS[section][0]} subtitle={BANNERS[section][1]} from={BANNERS[section][2]} to={BANNERS[section][3]} />}
             {section === "chat" ? (
               <CHAT_Module user={user} chat={chat} />
