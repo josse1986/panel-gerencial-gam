@@ -1410,7 +1410,7 @@ function LoginScreen({ onLogin, users }) {
           <div style={{ marginBottom: 8 }}><LogoDual h={40} plain /></div>
           <div>
             <div style={{ fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, fontSize: 16, color: "#12203A", lineHeight: 1.15 }}>Soluciones Industriales GAM</div>
-            <div style={{ fontSize: 12, color: "#F59E0B", fontWeight: 600 }}>{AUTH_GRUPO() === "obra" ? "Obra e Ingeniería" : "Panel gerencial"}</div>
+            <div style={{ fontSize: 12, color: "#F59E0B", fontWeight: 600 }}>{AUTH_GRUPO() === "obra" ? "Construcción e Ingeniería" : "Panel gerencial"}</div>
           </div>
         </div>
         <label style={{ fontSize: 11, color: "#8797A6", display: "block", marginBottom: 4 }}>Usuario</label>
@@ -7834,7 +7834,7 @@ function MasterSidebar({ section, setSection, open, onClose, syncStatus, onRefre
   const OBR_KEYS = ["materiales", "construccion", "pagos"];
   const VISIBLE = SECTIONS.filter((x) => (allowed || []).includes(x[0]) && (!ONLY || x[0] === ONLY))
     .filter((x) => ONLY || !["construccion", "pagos"].includes(x[0]))
-    .map((x) => (!ONLY && x[0] === "materiales" ? ["materiales", "Obra e Ingeniería", "#7C3AED"] : x));
+    .map((x) => (!ONLY && x[0] === "materiales" ? ["materiales", "Construcción e Ingeniería", "#7C3AED"] : x));
   const isActiveKey = (key) => section === key || (!ONLY && key === "materiales" && OBR_KEYS.includes(section));
   return (
     <Fragment>
@@ -8127,7 +8127,7 @@ function App({ user, onLogout, onPasswordChanged }) {
           <div className={section === "chat" ? "" : "p-4 sm:p-8"}>
             {!ONLY && ["materiales", "construccion", "pagos"].includes(section) && (
               <div className="no-print mb-4 flex items-center gap-3 flex-wrap">
-                <span className="text-xs font-semibold" style={{ color: "var(--text-400)", textTransform: "uppercase", letterSpacing: ".06em" }}>Obra e Ingeniería</span>
+                <span className="text-xs font-semibold" style={{ color: "var(--text-400)", textTransform: "uppercase", letterSpacing: ".06em" }}>Construcción e Ingeniería</span>
                 <SubTabs tabs={[["materiales", "Planos y materiales"], ["construccion", "Construcción"], ["pagos", "Pagos de construcción"]].filter((t) => allowed.includes(t[0]))} active={section} onChange={setSection} />
               </div>
             )}
