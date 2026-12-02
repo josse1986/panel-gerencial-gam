@@ -1286,7 +1286,7 @@ const AUTH_USERS = [
   { id: "ing", name: "Ingeniería", tag: "ingenieria", role: "obra", color: "#7C3AED", def: "ingenieria2026" },
   { id: "asi", name: "Asistente Administrativa", tag: "asistente", role: "full", color: "#DB2777", def: "asistente2026" },
 ];
-const AUTH_OBRA_KEYS = ["construccion", "materiales", "chat"];
+const AUTH_OBRA_KEYS = ["construccion", "materiales", "pagos", "chat"];
 const AUTH_SESSION_KEY = "gam_auth_v1";
 const AUTH_CACHE_KEY = "gam_users_cache_v1";
 const AUTH_userById = (id) => AUTH_USERS.find((u) => u.id === id);
@@ -1342,7 +1342,7 @@ const AUTH_curHash = (id, map) => (map[id] ? map[id].hash : "def");
 function AUTH_allowedKeys(user) {
   if (!user) return [];
   if (user.role === "obra") return AUTH_OBRA_KEYS;
-  const base = ["dashboard", "resumen", "ordenes", "proyectos", "materiales", "actas", "gastos", "varios", "alimentacion", "construccion", "chat"];
+  const base = ["dashboard", "resumen", "ordenes", "proyectos", "materiales", "actas", "gastos", "varios", "alimentacion", "construccion", "pagos", "chat"];
   if (user.id === "gg" || user.id === "gp") base.splice(base.length - 1, 0, "proformas");
   return user.admin ? [...base, "admin"] : base;
 }
@@ -1487,7 +1487,7 @@ function ADM_Module({ user, onPasswordChanged }) {
                   <div style={{ width: 38, height: 38, borderRadius: 10, background: u.color, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700 }}>{u.name[0]}</div>
                   <div style={{ minWidth: 170, flex: "1 1 170px" }}>
                     <p className="text-sm font-semibold" style={{ color: "var(--text-900)" }}>{u.name}</p>
-                    <p className="text-xs" style={{ color: "var(--text-400)" }}>{u.role === "obra" ? "Solo Construcción y Planos y materiales" : u.id === "asi" ? "Todos menos Proformas" : "Todos los módulos"}{u.admin ? " · administra accesos" : ""}</p>
+                    <p className="text-xs" style={{ color: "var(--text-400)" }}>{u.role === "obra" ? "Solo Construcción, Planos y materiales y Pagos" : u.id === "asi" ? "Todos menos Proformas" : "Todos los módulos"}{u.admin ? " · administra accesos" : ""}</p>
                     <p className="text-xs" style={{ color: rec ? COLORS.green : COLORS.amber }}>{rec ? "Personalizada" + (rec.changed ? " · " + fdate(String(rec.changed).slice(0, 10)) : "") : "Usa la contraseña inicial"}</p>
                   </div>
                   <input type="text" className="field" style={{ maxWidth: 200 }} placeholder="Nueva contraseña" value={vals[u.id] || ""} onChange={(e) => setVals((v) => ({ ...v, [u.id]: e.target.value }))} autoComplete="off" />
@@ -1822,9 +1822,298 @@ function CHAT_Module({ user, chat }) {
 }
 
 
+/* ===================================================================================
+   MODULO: PAGOS DE CONSTRUCCION (control de pagos a proveedores por proyecto / orden de trabajo)
+   =================================================================================== */
+const PAG_ACCENT = "#0891B2";
+const PAG_PROV = [
+  { k: "FRESADORA", label: "Fresadora", icon: "⚙️", color: "#2563EB" },
+  { k: "TORNO", label: "Torno", icon: "🛠️", color: "#7C3AED" },
+  { k: "SOLDADOR", label: "Soldador", icon: "🔥", color: "#F97316" },
+  { k: "AYUDANTE", label: "Ayudante", icon: "🧰", color: "#16A34A" },
+  { k: "TECNICO", label: "Técnico", icon: "🔧", color: "#0EA5A4" },
+  { k: "ESPECIALISTA", label: "Especialista", icon: "⭐", color: "#DB2777" },
+];
+const PAG_prov = (k) => PAG_PROV.find((p) => p.k === k) || { k, label: k || "Otro", icon: "•", color: "#64748B" };
+const PAG_fm = (v) => "$" + Math.round(v).toLocaleString("es-EC");
+
+function PAG_split(arr) {
+  const assign = {}, payments = [];
+  (arr || []).forEach((r) => {
+    if (r.kind === "asignacion") assign[r.orderId] = r.amount;
+    else if (r.kind === "pago") payments.push(r);
+  });
+  return { assign, payments };
+}
+function PAG_wrap(state) {
+  const a = Object.keys(state.assign || {}).filter((k) => state.assign[k] !== "" && state.assign[k] !== undefined).map((k) => ({ id: "asg_" + k, kind: "asignacion", orderId: k, amount: num(state.assign[k]), name: "Asignación", client: "", type: "asignacion" }));
+  const p = (state.payments || []).map((x) => ({ ...x, kind: "pago", client: "", name: String(x.detail || "Pago").slice(0, 60), type: x.prov }));
+  return [...a, ...p];
+}
+function PAG_calc(orders, data) {
+  const assign = data.assign || {};
+  const by = {};
+  (data.payments || []).forEach((p) => { (by[p.orderId] = by[p.orderId] || []).push(p); });
+  return orders.map((o) => {
+    const list = by[o.id] || [];
+    const paid = r2(list.reduce((a, p) => a + num(p.amount), 0));
+    const asg = num(assign[o.id]);
+    return { o, id: o.id, assigned: asg, hasAssign: assign[o.id] !== undefined && assign[o.id] !== "", paid, balance: r2(asg - paid), pct: asg ? (paid / asg) * 100 : 0, list };
+  });
+}
+const PAG_ordLabel = (o) => "OT " + (o.number || "") + " · " + (o.name || "Sin nombre") + (o.client ? " — " + o.client : "");
+
+function PAG_Bar({ pct, color }) {
+  const p = Math.max(0, Math.min(100, pct));
+  return <div style={{ height: 8, borderRadius: 99, background: "var(--steel-100)", overflow: "hidden", minWidth: 80 }}><div style={{ width: p + "%", height: "100%", background: pct > 100 ? "#EF4444" : color || PAG_ACCENT, borderRadius: 99, transition: "width .6s" }} /></div>;
+}
+
+/* tarjeta resumen de un proyecto (se usa en Control de proyectos) */
+function PAG_ProjectCard({ orderId, pagos }) {
+  const data = pagos || { assign: {}, payments: [] };
+  const list = (data.payments || []).filter((p) => p.orderId === orderId);
+  const asg = num((data.assign || {})[orderId]);
+  const paid = r2(list.reduce((a, p) => a + num(p.amount), 0));
+  const bal = r2(asg - paid);
+  const byProv = PAG_PROV.map((pv) => ({ ...pv, v: r2(list.filter((p) => p.prov === pv.k).reduce((a, p) => a + num(p.amount), 0)) })).filter((x) => x.v > 0);
+  return (
+    <Panel>
+      <PanelHeader title="Pagos de construcción" right={<span className="text-xs" style={{ color: "var(--text-400)" }}>Se registran en el módulo Pagos de construcción</span>} />
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+        <div><p className="text-xs" style={{ color: "var(--text-400)" }}>Valor global asignado</p><p className="font-bold" style={{ fontSize: 20, color: PAG_ACCENT }}>{asg ? money(asg) : "Sin asignar"}</p></div>
+        <div><p className="text-xs" style={{ color: "var(--text-400)" }}>Pagado a proveedores</p><p className="font-bold" style={{ fontSize: 20, color: COLORS.amberDark || "#B45309" }}>{money(paid)}</p></div>
+        <div><p className="text-xs" style={{ color: "var(--text-400)" }}>Saldo disponible</p><p className="font-bold" style={{ fontSize: 20, color: bal < 0 ? COLORS.red : COLORS.green }}>{asg ? money(bal) : "—"}</p></div>
+        <div><p className="text-xs" style={{ color: "var(--text-400)" }}>Ejecutado</p><p className="font-bold" style={{ fontSize: 20 }}>{asg ? Math.round((paid / asg) * 100) + "%" : "—"}</p></div>
+      </div>
+      {asg > 0 && <PAG_Bar pct={(paid / asg) * 100} />}
+      {byProv.length > 0 ? (
+        <div className="flex gap-2 flex-wrap mt-3">{byProv.map((x) => <span key={x.k} className="risk-pill" style={{ background: x.color + "1F", color: x.color }}>{x.icon} {x.label}: {money(x.v)}</span>)}</div>
+      ) : <p className="text-xs mt-3" style={{ color: "var(--text-400)" }}>Aún no hay pagos registrados para este proyecto.</p>}
+    </Panel>
+  );
+}
+
+/* dashboard (compartido: modulo y Dashboard gerencial) */
+function PAG_DashView({ rows, pays, allPays, chartYear, ready }) {
+  const asgT = r2(rows.reduce((a, r) => a + r.assigned, 0));
+  const paidT = r2(rows.reduce((a, r) => a + r.paid, 0));
+  const withA = rows.filter((r) => r.hasAssign && r.assigned > 0);
+  const balT = r2(withA.reduce((a, r) => a + r.balance, 0));
+  const pct = asgT ? Math.round((withA.reduce((a, r) => a + r.paid, 0) / asgT) * 100) : 0;
+  const periodT = r2(pays.reduce((a, p) => a + num(p.amount), 0));
+  const byProv = PAG_PROV.map((pv) => ({ label: pv.label, value: r2(pays.filter((p) => p.prov === pv.k).reduce((a, p) => a + num(p.amount), 0)), color: pv.color })).filter((x) => x.value > 0);
+  const monthly = RES_MESES.map((l, i) => ({ label: l, a: r2((allPays || []).filter((p) => p.date && Number(p.date.slice(0, 4)) === chartYear && Number(p.date.slice(5, 7)) === i + 1).reduce((s, p) => s + num(p.amount), 0)) }));
+  const acc = (() => { let s = 0; return monthly.map((m) => { s += m.a; return { label: m.label, value: r2(s) }; }); })();
+  const byProj = rows.filter((r) => r.paid > 0 || r.assigned > 0).sort((a, b) => b.paid - a.paid).slice(0, 8).map((r) => ({ label: "OT " + (r.o.number || "") + " " + (r.o.name || ""), value: r.paid, color: r.pct > 100 ? "#EF4444" : PAG_ACCENT }));
+  const names = {}; pays.forEach((p) => { const n = (p.who || "").trim() || "Sin nombre"; names[n] = (names[n] || 0) + num(p.amount); });
+  const byName = Object.entries(names).map(([label, value], i) => ({ label, value: r2(value), color: VIV_LIST[i % VIV_LIST.length] })).sort((a, b) => b.value - a.value);
+  const over = withA.filter((r) => r.balance < 0), warn = withA.filter((r) => r.balance >= 0 && r.pct >= 85);
+  const ins = [];
+  if (!asgT) ins.push({ tone: "warn", text: "Aún no hay valor global asignado a los proyectos: asígnalo en la pestaña Asignación." });
+  else ins.push({ tone: pct > 100 ? "bad" : "good", text: `Se ha pagado ${money(paidT)} de ${money(asgT)} asignados (${pct}%). Saldo disponible ${money(balT)}.` });
+  if (over.length) ins.push({ tone: "bad", text: `${over.length} proyecto(s) superaron su valor asignado: ${over.slice(0, 3).map((r) => "OT " + r.o.number).join(", ")}.` });
+  if (warn.length) ins.push({ tone: "warn", text: `${warn.length} proyecto(s) ya consumieron más del 85% de su asignación.` });
+  if (byProv.length) ins.push({ tone: "good", text: `En el periodo, el mayor pago fue a ${byProv.slice().sort((a, b) => b.value - a.value)[0].label} (${money(byProv.slice().sort((a, b) => b.value - a.value)[0].value)}).` });
+  return (
+    <div className="space-y-5">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <DKpi color={PAG_ACCENT} icon="💼" label="Valor global asignado" value={asgT} fmt={PAG_fm} sub={withA.length + " proyecto(s) con asignación"} />
+        <DKpi color="#F59E0B" icon="💳" label="Pagado acumulado" value={paidT} fmt={PAG_fm} sub={"en el periodo: " + money(periodT)} delay={60} />
+        <DKpi color={balT < 0 ? "#EF4444" : "#16A34A"} icon="🟢" label="Saldo disponible" value={balT} fmt={PAG_fm} sub="asignado − pagado" delay={120} />
+        <DKpi color="#7C3AED" icon="📊" label="Pagos registrados" value={pays.length} sub="en el periodo" delay={180} />
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <DPanel title="Ejecución del valor asignado" delay={80}><div className="flex justify-center"><AGauge ready={ready} value={Math.min(100, pct)} label={pct + "% pagado"} color={pct > 100 ? VIV.red : pct >= 85 ? VIV.amber : VIV.green} /></div></DPanel>
+        <DPanel title="Pagos por tipo de proveedor" delay={140}><ADonut ready={ready} size={150} items={byProv} center={{ big: PAG_fm(periodT), small: "pagado" }} /></DPanel>
+        <DPanel title="Lectura gerencial" delay={200}><V_Insights items={ins} /></DPanel>
+      </div>
+      <DPanel title={"Pagos por mes · " + chartYear}><ABars ready={ready} data={monthly} colors={[PAG_ACCENT]} fmt={PAG_fm} /></DPanel>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <DPanel title={"Acumulado de pagos · " + chartYear}><ALine ready={ready} data={acc} color={VIV.orange} fmt={PAG_fm} /></DPanel>
+        <DPanel title="Pagado por proyecto (top 8)"><AHBars ready={ready} items={byProj} fmt={money} /></DPanel>
+        <DPanel title="Pagado por proveedor (nombre)"><AHBars ready={ready} items={byName} fmt={money} /></DPanel>
+        <DPanel title="Estado por proyecto"><DTable head={["OT", "Proyecto", "Asignado", "Pagado", "Saldo"]} align={["left", "left", "right", "right", "right"]} rows={rows.filter((r) => r.paid > 0 || r.assigned > 0).slice(0, 12).map((r) => [r.o.number, r.o.name, r.hasAssign ? money(r.assigned) : "—", money(r.paid), r.hasAssign ? { v: money(r.balance), color: r.balance < 0 ? COLORS.red : COLORS.green } : "—"])} /></DPanel>
+      </div>
+    </div>
+  );
+}
+
+function PAG_report(rows, pays, label, one) {
+  const list = one ? rows.filter((r) => r.id === one) : rows;
+  const ps = (one ? pays.filter((p) => p.orderId === one) : pays).slice().sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const tot = r2(ps.reduce((a, p) => a + num(p.amount), 0));
+  const asg = r2(list.reduce((a, r) => a + r.assigned, 0)), paid = r2(list.reduce((a, r) => a + r.paid, 0));
+  const byProv = PAG_PROV.map((pv) => { const l = ps.filter((p) => p.prov === pv.k); return [pv.label, l.length, money(r2(l.reduce((a, p) => a + num(p.amount), 0)))]; }).filter((r) => r[1] > 0);
+  const oMap = {}; rows.forEach((r) => { oMap[r.id] = r.o; });
+  RPT_open({
+    title: "Control de pagos de construcción" + (one && list[0] ? " · OT " + list[0].o.number : ""),
+    subtitle: label + (one && list[0] ? " · " + list[0].o.name : ""),
+    kpis: [{ label: "Valor global asignado", value: money(asg), color: PAG_ACCENT }, { label: "Pagado acumulado", value: money(paid), color: "#B45309" }, { label: "Saldo", value: money(r2(asg - paid)), color: asg - paid < 0 ? "#DC2626" : "#16A34A" }, { label: "Pagado en el periodo", value: money(tot) }],
+    sections: [
+      { heading: "Estado por proyecto", table: { head: ["OT", "Proyecto", "Cliente", "Asignado", "Pagado", "Saldo", "% ejec."], align: ["left", "left", "left", "right", "right", "right", "right"], rows: list.filter((r) => r.paid > 0 || r.assigned > 0).map((r) => [r.o.number, r.o.name, r.o.client || "", r.hasAssign ? money(r.assigned) : "—", money(r.paid), r.hasAssign ? { v: money(r.balance), color: r.balance < 0 ? "#DC2626" : "#16A34A" } : "—", r.hasAssign ? Math.round(r.pct) + "%" : "—"]) } },
+      { heading: "Pagos por tipo de proveedor (periodo)", table: { head: ["Tipo", "N.º pagos", "Total"], align: ["left", "right", "right"], rows: byProv } },
+      { heading: "Detalle de pagos", table: { head: ["Fecha", "OT", "Tipo", "Proveedor", "Detalle", "Valor"], align: ["left", "left", "left", "left", "left", "right"], rows: ps.map((p) => [fdate(p.date), (oMap[p.orderId] || {}).number || "", PAG_prov(p.prov).label, p.who || "", p.detail || "", money(num(p.amount))]) } },
+    ],
+  });
+}
+function PAG_excel(rows, pays) {
+  const wb = XLSX.utils.book_new();
+  const oMap = {}; rows.forEach((r) => { oMap[r.id] = r.o; });
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.map((r) => ({ "OT N.º": r.o.number, Proyecto: r.o.name, Cliente: r.o.client || "", Descripción: r.o.description || "", Asignado: r.assigned, Pagado: r.paid, Saldo: r.balance, "Ejecución (%)": Math.round(r.pct) }))), "Resumen por proyecto");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pays.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))).map((p) => ({ Fecha: p.date, "OT N.º": (oMap[p.orderId] || {}).number || "", Proyecto: (oMap[p.orderId] || {}).name || "", Tipo: PAG_prov(p.prov).label, Proveedor: p.who || "", Detalle: p.detail || "", Valor: num(p.amount), "Registrado por": p.by || "" }))), "Pagos");
+  XLSX.writeFile(wb, "pagos_construccion_" + todayISO() + ".xlsx");
+}
+
+function PAG_Module({ orders, data, setData, user }) {
+  const now = new Date();
+  const canAssign = !user || user.role !== "obra";
+  const act = useMemo(() => (orders || []).filter((o) => o.status !== "anulada").sort((a, b) => num(b.number) - num(a.number)), [orders]);
+  const [tab, setTab] = useState("dashboard");
+  const [pY, setPY] = useState(String(now.getFullYear())); const [pM, setPM] = useState("todos");
+  const [fProv, setFProv] = useState("todos"); const [fOrd, setFOrd] = useState("todos"); const [q, setQ] = useState("");
+  const [form, setForm] = useState(null); const [err, setErr] = useState(""); const [confirm, setConfirm] = useState(null);
+  const [repOrd, setRepOrd] = useState("");
+  const payments = data.payments || [];
+  const rowsAll = useMemo(() => PAG_calc(act, data), [act, data]);
+  const pays = payments.filter((p) => PER_in(p.date, pY, pM) && act.some((o) => o.id === p.orderId));
+  const list = pays.filter((p) => (fProv === "todos" || p.prov === fProv) && (fOrd === "todos" || p.orderId === fOrd) && (!q || ((p.detail || "") + " " + (p.who || "")).toLowerCase().includes(q.toLowerCase()))).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const ready = useReady(tab + pY + pM);
+  const chartYear = pY === "todos" ? now.getFullYear() : Number(pY);
+  const years = PER_years(payments.map((p) => p.date));
+  const label = PER_label(pY, pM);
+  const setAssign = (id, v) => setData((prev) => ({ ...prev, assign: { ...(prev.assign || {}), [id]: v } }));
+  const newForm = (orderId) => ({ id: uid(), orderId: orderId || (act[0] ? act[0].id : ""), prov: "SOLDADOR", who: "", date: todayISO(), detail: "", amount: "" });
+  const fRow = form ? rowsAll.find((r) => r.id === form.orderId) : null;
+  const fOrder = fRow ? fRow.o : null;
+  const exists = form && payments.some((p) => p.id === form.id);
+  const prevAmt = exists ? num((payments.find((p) => p.id === form.id) || {}).amount) : 0;
+  const afterBal = fRow && fRow.hasAssign ? r2(fRow.balance + prevAmt - num(form.amount)) : null;
+  const save = () => {
+    if (!form.orderId) { setErr("Elige el proyecto (orden de trabajo)."); return; }
+    if (!(num(form.amount) > 0)) { setErr("Escribe el valor pagado."); return; }
+    if (!String(form.detail).trim()) { setErr("Describe el detalle de lo que hicieron."); return; }
+    if (!form.date) { setErr("Indica la fecha."); return; }
+    setErr("");
+    const rec = { ...form, amount: r2(num(form.amount)), by: user ? user.name : "", ts: Date.now() };
+    setData((prev) => ({ ...prev, payments: (prev.payments || []).some((p) => p.id === rec.id) ? prev.payments.map((p) => (p.id === rec.id ? rec : p)) : [rec, ...(prev.payments || [])] }));
+    setForm(null);
+  };
+  const del = (id) => { setData((prev) => ({ ...prev, payments: (prev.payments || []).filter((p) => p.id !== id) })); setConfirm(null); };
+
+  return (
+    <div className="space-y-5">
+      <ModuleBanner title="Pagos de construcción" subtitle="Control de pagos a proveedores por proyecto · el valor global se descuenta con cada pago" from="#0C4A6E" to="#0891B2" />
+      <div className="flex items-end gap-3 flex-wrap justify-between">
+        <PER_bar year={pY} month={pM} setYear={setPY} setMonth={setPM} years={years} note="Por fecha del pago" />
+        <button className="btn-primary flex items-center gap-2" style={{ display: "inline-flex" }} onClick={() => { setForm(newForm()); setTab("pagos"); }}><Plus size={14} />Registrar pago</button>
+      </div>
+      <SubTabs tabs={[["dashboard", "Dashboard"], ["pagos", "Pagos"], ["asignacion", "Asignación por proyecto"], ["reportes", "Reportes"]]} active={tab} onChange={setTab} />
+
+      {tab === "dashboard" && <PAG_DashView rows={rowsAll} pays={pays} allPays={payments} chartYear={chartYear} ready={ready} />}
+
+      {tab === "pagos" && (
+        <div className="space-y-5">
+          {form && (
+            <Panel>
+              <PanelHeader title={exists ? "Editar pago" : "Nuevo pago"} right={<button onClick={() => { setForm(null); setErr(""); }} style={{ color: "var(--text-400)" }}><X size={16} /></button>} />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="md:col-span-2"><label className="field-label">Proyecto (desde Órdenes de trabajo)</label>
+                  <select className="field" value={form.orderId} onChange={(e) => setForm({ ...form, orderId: e.target.value })}>{act.map((o) => <option key={o.id} value={o.id}>{PAG_ordLabel(o)}</option>)}</select></div>
+                {fOrder && (
+                  <div className="md:col-span-2" style={{ background: "var(--steel-50, #F8FAFC)", border: "1px solid var(--steel-200)", borderRadius: 12, padding: 12 }}>
+                    <p className="text-xs font-semibold mb-1" style={{ color: PAG_ACCENT }}>Trabajo a realizar (según la orden de trabajo)</p>
+                    <p className="text-sm" style={{ whiteSpace: "pre-wrap" }}>{fOrder.description || "Esta orden no tiene descripción."}</p>
+                    {fOrder.requirements && <p className="text-xs mt-2" style={{ color: "var(--text-600)", whiteSpace: "pre-wrap" }}><b>Requerimientos:</b> {fOrder.requirements}</p>}
+                    <p className="text-xs mt-2" style={{ color: "var(--text-400)" }}>Entrega: {fOrder.plannedEnd ? fdate(fOrder.plannedEnd) : "—"} · Asignado: {fRow.hasAssign ? money(fRow.assigned) : "sin asignar"} · Pagado: {money(fRow.paid)} · Saldo: {fRow.hasAssign ? money(fRow.balance) : "—"}</p>
+                  </div>
+                )}
+                <div><label className="field-label">Tipo de proveedor</label>
+                  <div className="flex gap-2 flex-wrap">{PAG_PROV.map((pv) => <button key={pv.k} type="button" onClick={() => setForm({ ...form, prov: pv.k })} className="risk-pill" style={{ cursor: "pointer", background: form.prov === pv.k ? pv.color : pv.color + "1A", color: form.prov === pv.k ? "#fff" : pv.color, padding: "6px 12px" }}>{pv.icon} {pv.label}</button>)}</div></div>
+                <div><label className="field-label">Nombre del proveedor / persona (opcional)</label><input className="field" value={form.who} onChange={(e) => setForm({ ...form, who: e.target.value })} placeholder="Ej.: Juan Pérez" /></div>
+                <div><label className="field-label">Fecha</label><input type="date" className="field" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></div>
+                <div><label className="field-label">Valor pagado ($)</label><DecimalInput className="field" value={form.amount} onChange={(v) => setForm({ ...form, amount: v })} placeholder="0.00" /></div>
+                <div className="md:col-span-2"><label className="field-label">Detalle de lo que hicieron</label><textarea className="field" rows={3} value={form.detail} onChange={(e) => setForm({ ...form, detail: e.target.value })} placeholder="Ej.: Soldadura de estructura del módulo 2, 3 días" /></div>
+              </div>
+              {afterBal !== null && num(form.amount) > 0 && <p className="text-sm mt-3" style={{ color: afterBal < 0 ? COLORS.red : COLORS.green }}>{afterBal < 0 ? "Este pago excede el valor asignado en " + money(Math.abs(afterBal)) : "Saldo después de este pago: " + money(afterBal)}</p>}
+              {err && <p className="text-sm mt-2" style={{ color: COLORS.red }}>{err}</p>}
+              <div className="flex gap-2 mt-4"><button className="btn-primary" onClick={save}>{exists ? "Guardar cambios" : "Registrar pago"}</button><button className="btn-ghost" onClick={() => { setForm(null); setErr(""); }}>Cancelar</button></div>
+            </Panel>
+          )}
+          <Panel>
+            <PanelHeader title={"Pagos registrados · " + label} right={!form && <button className="btn-primary flex items-center gap-2" style={{ display: "inline-flex" }} onClick={() => setForm(newForm())}><Plus size={14} />Nuevo</button>} />
+            <div className="flex gap-3 flex-wrap mb-3">
+              <select className="field" style={{ width: "auto" }} value={fProv} onChange={(e) => setFProv(e.target.value)}><option value="todos">Todos los tipos</option>{PAG_PROV.map((p) => <option key={p.k} value={p.k}>{p.label}</option>)}</select>
+              <select className="field" style={{ width: "auto", maxWidth: 280 }} value={fOrd} onChange={(e) => setFOrd(e.target.value)}><option value="todos">Todos los proyectos</option>{act.map((o) => <option key={o.id} value={o.id}>{PAG_ordLabel(o)}</option>)}</select>
+              <input className="field" style={{ width: 200 }} placeholder="Buscar…" value={q} onChange={(e) => setQ(e.target.value)} />
+              <span className="text-sm self-center" style={{ color: "var(--text-600)" }}>{list.length} pago(s) · <b>{money(r2(list.reduce((a, p) => a + num(p.amount), 0)))}</b></span>
+            </div>
+            {list.length === 0 ? <p className="text-sm" style={{ color: "var(--text-400)" }}>No hay pagos con estos filtros.</p> : (
+              <div className="overflow-x-auto"><table className="w-full text-sm">
+                <thead><tr className="text-left text-xs" style={{ color: "var(--text-400)" }}><th className="pb-2 pr-3">Fecha</th><th className="pb-2 pr-3">Proyecto</th><th className="pb-2 pr-3">Tipo</th><th className="pb-2 pr-3">Proveedor</th><th className="pb-2 pr-3">Detalle</th><th className="pb-2 pr-3 text-right">Valor</th><th /></tr></thead>
+                <tbody>{list.map((p) => { const o = act.find((x) => x.id === p.orderId) || {}; const pv = PAG_prov(p.prov); return (
+                  <tr key={p.id} style={{ borderTop: "1px solid var(--steel-100)", verticalAlign: "top" }}>
+                    <td className="py-2 pr-3 whitespace-nowrap">{fdate(p.date)}</td>
+                    <td className="py-2 pr-3"><b>OT {o.number}</b> <span style={{ color: "var(--text-600)" }}>{o.name}</span></td>
+                    <td className="py-2 pr-3"><span className="risk-pill" style={{ background: pv.color + "1F", color: pv.color }}>{pv.icon} {pv.label}</span></td>
+                    <td className="py-2 pr-3">{p.who || "—"}</td>
+                    <td className="py-2 pr-3" style={{ minWidth: 200 }}>{p.detail}</td>
+                    <td className="py-2 pr-3 text-right font-semibold whitespace-nowrap">{money(num(p.amount))}</td>
+                    <td className="py-2 whitespace-nowrap">
+                      <button aria-label="Editar" onClick={() => { setForm({ ...p, amount: String(p.amount) }); setErr(""); window.scrollTo(0, 0); }} style={{ color: "var(--text-400)", marginRight: 8 }}><Pencil size={14} /></button>
+                      {confirm === p.id ? <span className="text-xs">¿Eliminar? <button onClick={() => del(p.id)} style={{ color: COLORS.red, fontWeight: 700 }}>Sí</button> · <button onClick={() => setConfirm(null)}>No</button></span> : <button aria-label="Eliminar" onClick={() => setConfirm(p.id)} style={{ color: "var(--text-400)" }}><Trash2 size={14} /></button>}
+                    </td>
+                  </tr>); })}</tbody>
+              </table></div>
+            )}
+          </Panel>
+        </div>
+      )}
+
+      {tab === "asignacion" && (
+        <Panel>
+          <PanelHeader title="Valor global asignado por proyecto" right={<span className="text-xs" style={{ color: "var(--text-400)" }}>{canAssign ? "Asigna el valor; cada pago lo va descontando" : "Solo Gerencia define el valor asignado"}</span>} />
+          <p className="text-sm mb-3" style={{ color: "var(--text-600)" }}>Los proyectos y su descripción vienen de las Órdenes de trabajo.</p>
+          {act.length === 0 ? <p className="text-sm" style={{ color: "var(--text-400)" }}>No hay órdenes de trabajo.</p> : (
+            <div className="overflow-x-auto"><table className="w-full text-sm">
+              <thead><tr className="text-left text-xs" style={{ color: "var(--text-400)" }}><th className="pb-2 pr-3">OT</th><th className="pb-2 pr-3">Proyecto</th><th className="pb-2 pr-3">Descripción</th><th className="pb-2 pr-3">Valor asignado</th><th className="pb-2 pr-3 text-right">Pagado</th><th className="pb-2 pr-3 text-right">Saldo</th><th className="pb-2" style={{ minWidth: 110 }}>Ejecución</th></tr></thead>
+              <tbody>{rowsAll.map((r) => (
+                <tr key={r.id} style={{ borderTop: "1px solid var(--steel-100)", verticalAlign: "top" }}>
+                  <td className="py-2 pr-3 font-semibold">{r.o.number}</td>
+                  <td className="py-2 pr-3"><div className="font-medium">{r.o.name}</div><div className="text-xs" style={{ color: "var(--text-400)" }}>{r.o.client}</div></td>
+                  <td className="py-2 pr-3 text-xs" style={{ color: "var(--text-600)", maxWidth: 280 }}>{String(r.o.description || "—").slice(0, 160)}{String(r.o.description || "").length > 160 ? "…" : ""}</td>
+                  <td className="py-2 pr-3">{canAssign ? <DecimalInput className="field" style={{ width: 120 }} value={(data.assign || {})[r.id] === undefined ? "" : data.assign[r.id]} onChange={(v) => setAssign(r.id, v)} placeholder="0.00" /> : <span>{r.hasAssign ? money(r.assigned) : "Sin asignar"}</span>}</td>
+                  <td className="py-2 pr-3 text-right">{money(r.paid)}</td>
+                  <td className="py-2 pr-3 text-right font-semibold" style={{ color: r.balance < 0 ? COLORS.red : r.hasAssign ? COLORS.green : "var(--text-400)" }}>{r.hasAssign ? money(r.balance) : "—"}</td>
+                  <td className="py-2">{r.hasAssign ? <div><PAG_Bar pct={r.pct} /><span className="text-xs" style={{ color: "var(--text-400)" }}>{Math.round(r.pct)}%</span></div> : "—"}</td>
+                </tr>))}</tbody>
+            </table></div>
+          )}
+        </Panel>
+      )}
+
+      {tab === "reportes" && (
+        <Panel>
+          <PanelHeader title="Reportería de pagos de construcción" />
+          <p className="text-sm mb-4" style={{ color: "var(--text-600)" }}>Periodo seleccionado: <b>{label}</b>. Informes para imprimir o guardar como PDF y Excel con resumen por proyecto y detalle de pagos.</p>
+          <div className="flex gap-3 flex-wrap">
+            <button className="btn-primary flex items-center gap-2" style={{ display: "inline-flex" }} onClick={() => PAG_report(rowsAll, pays, label)}><Printer size={14} />Informe general (PDF)</button>
+            <button className="btn-ghost flex items-center gap-2" style={{ display: "inline-flex" }} onClick={() => PAG_excel(rowsAll, pays)}><Download size={14} />Excel del periodo</button>
+          </div>
+          <div className="mt-5"><label className="field-label">Informe de un proyecto</label>
+            <div className="flex gap-3 flex-wrap items-center">
+              <select className="field" style={{ width: "auto", maxWidth: 320 }} value={repOrd} onChange={(e) => setRepOrd(e.target.value)}><option value="">Elige un proyecto…</option>{act.map((o) => <option key={o.id} value={o.id}>{PAG_ordLabel(o)}</option>)}</select>
+              <button className="btn-primary flex items-center gap-2" style={{ display: "inline-flex" }} disabled={!repOrd} onClick={() => PAG_report(rowsAll, payments.filter((p) => PER_in(p.date, "todos", "todos")), "Todos los periodos", repOrd)}><Printer size={14} />Informe PDF</button>
+            </div></div>
+        </Panel>
+      )}
+    </div>
+  );
+}
+
+
 /* ---------------------------------- app principal ---------------------------------- */
 
-function CP_Module({ projects, updateProject, createProject, deleteProject, focusId, onNewProject }) {
+function CP_Module({ projects, updateProject, createProject, deleteProject, focusId, onNewProject, pagos }) {
   const [selectedId, setSelectedId] = useState(focusId || (projects[0] ? projects[0].id : null));
   const [pYear, setPYear] = useState("todos");
   const [pMonth, setPMonth] = useState("todos");
@@ -1924,6 +2213,7 @@ function CP_Module({ projects, updateProject, createProject, deleteProject, focu
                 <Panel><PanelHeader title="Curva S — avance planificado vs. real" /><CP_SCurveChart phases={project.phases} /></Panel>
                 <Panel><PanelHeader title="Peso y avance logrado por fase" /><CP_BudgetChart phases={project.phases} /></Panel>
               </div>
+              {pagos && project.otId && <PAG_ProjectCard orderId={project.otId} pagos={pagos} />}
               <Panel>
                 <PanelHeader title="Riesgos" />
                 <RiskSection risks={project.risks || []} onAdd={addRisk} onDelete={deleteRisk} onToggleStatus={toggleRiskStatus} />
@@ -6326,10 +6616,11 @@ const DASH_MODS = [
   ["gastos", "Control de gasto", "💰", "#16A34A"],
   ["varios", "Gastos varios", "🧾", "#F43F5E"],
   ["alimentacion", "Alimentación", "🍽️", "#F59E0B"],
+  ["pagos", "Pagos construcción", "💳", "#0891B2"],
   ["proformas", "Proformas", "📄", "#DB2777"],
 ];
 
-function DASH_Module({ orders, expenses, proyectos, matProjects, actDocs, ali, gv, proformas, goTo }) {
+function DASH_Module({ orders, expenses, proyectos, matProjects, actDocs, ali, gv, proformas, pagos, goTo }) {
   const now = new Date();
   const [mod, setMod] = useState("general");
   const [year, setYear] = useState(String(now.getFullYear()));
@@ -6598,7 +6889,13 @@ function DASH_Module({ orders, expenses, proyectos, matProjects, actDocs, ali, g
   };
 
   const viewProformas = () => <PRO_DashView list={((proformas || {}).docs || []).filter((d) => month === "todos" && year === "todos" ? true : inP(d.date))} chartYear={chartYear} ready={ready} />;
-  const views = { proformas: viewProformas, general: viewGeneral, ordenes: viewOrdenes, proyectos: viewProyectos, materiales: viewMateriales, actas: viewActas, gastos: viewGastos, varios: viewVarios, alimentacion: viewAlimentacion };
+  const viewPagos = () => {
+    const act = (orders || []).filter((o) => o.status !== "anulada");
+    const pd = pagos || { assign: {}, payments: [] };
+    const prs = PAG_calc(act, pd);
+    return <PAG_DashView rows={prs} pays={(pd.payments || []).filter((p) => inP(p.date) && act.some((o) => o.id === p.orderId))} allPays={pd.payments || []} chartYear={chartYear} ready={ready} />;
+  };
+  const views = { pagos: viewPagos, proformas: viewProformas, general: viewGeneral, ordenes: viewOrdenes, proyectos: viewProyectos, materiales: viewMateriales, actas: viewActas, gastos: viewGastos, varios: viewVarios, alimentacion: viewAlimentacion };
 
   return (
     <div className="space-y-5">
@@ -6617,7 +6914,7 @@ function DASH_Module({ orders, expenses, proyectos, matProjects, actDocs, ali, g
           </div>
         </div>
       </div>
-      <div className="no-print grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-9 gap-3">
+      <div className="no-print grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-3">
         {DASH_MODS.map(([k, label, icon, c]) => (
           <button key={k} onClick={() => setMod(k)} className="dash-tile text-center" style={{ "--pc": c + "66", background: mod === k ? "linear-gradient(135deg," + c + "," + c + "BB)" : "#fff", color: mod === k ? "#fff" : "var(--text-900)", border: "2px solid " + (mod === k ? c : "var(--steel-200)"), borderRadius: 14, padding: "10px 6px", boxShadow: mod === k ? "0 10px 22px -10px " + c : "none", animation: mod === k ? "dashPulse 2s ease-in-out infinite" : "none", cursor: "pointer" }}>
             <div style={{ fontSize: 22 }}>{icon}</div>
@@ -7528,6 +7825,7 @@ function MasterSidebar({ section, setSection, open, onClose, syncStatus, onRefre
     ["varios", "Gastos varios", "#EC4899"],
     ["alimentacion", "Alimentación", "#F59E0B"],
     ["construccion", "Construcción", "#0EA5A4"],
+    ["pagos", "Pagos de construcción", "#0891B2"],
     ["proformas", "Proformas", "#DB2777"],
     ["chat", "Chat interno", "#6366F1"],
     ["admin", "Administración", "#64748B"],
@@ -7601,13 +7899,14 @@ function App({ user, onLogout, onPasswordChanged }) {
     (arr) => { const r = arr[0] || {}; return { people: r.people || [], entries: r.entries || [] }; },
     (state) => [{ id: "alimentacion", name: "Alimentación", client: "", type: "", people: state.people, entries: state.entries }]);
 
+  const pagSync = useDatasetSync("PagosConstruccion", { assign: {}, payments: [] }, PAG_split, PAG_wrap);
   const otSync = useDatasetSync("OrdenesTrabajo", [], (arr) => arr, (state) => state.map((o) => ({ ...o, type: "Orden de trabajo" })));
   const gasSync = useDatasetSync("GastosOT", [], (arr) => arr, (state) => state.map((e) => ({ ...e, name: e.concept || "Gasto", type: e.category })));
 
   useEffect(() => {
     const onVisible = () => {
       if (document.visibilityState === "visible") {
-        proyectosSync.reload(); matSync.reload(); actSync.reload(); aliSync.reload(); gvSync.reload(); proSync.reload(); otSync.reload(); gasSync.reload();
+        proyectosSync.reload(); matSync.reload(); actSync.reload(); aliSync.reload(); gvSync.reload(); proSync.reload(); otSync.reload(); gasSync.reload(); pagSync.reload();
       }
     };
     document.addEventListener("visibilitychange", onVisible);
@@ -7615,8 +7914,8 @@ function App({ user, onLogout, onPasswordChanged }) {
     // eslint-disable-next-line
   }, []);
 
-  const allLoaded = proyectosSync.loaded && matSync.loaded && actSync.loaded && aliSync.loaded && gvSync.loaded && proSync.loaded && otSync.loaded && gasSync.loaded;
-  const anyNeedsSetup = proyectosSync.needsSetup || matSync.needsSetup || actSync.needsSetup || aliSync.needsSetup || gvSync.needsSetup || proSync.needsSetup || otSync.needsSetup || gasSync.needsSetup;
+  const allLoaded = proyectosSync.loaded && matSync.loaded && actSync.loaded && aliSync.loaded && gvSync.loaded && proSync.loaded && otSync.loaded && gasSync.loaded && pagSync.loaded;
+  const anyNeedsSetup = proyectosSync.needsSetup || matSync.needsSetup || actSync.needsSetup || aliSync.needsSetup || gvSync.needsSetup || proSync.needsSetup || otSync.needsSetup || gasSync.needsSetup || pagSync.needsSetup;
 
   if (!allLoaded) {
     return <div className="w-full h-full flex items-center justify-center" style={{ color: "var(--text-400)", fontFamily: "var(--font-body)" }}>Cargando…</div>;
@@ -7828,16 +8127,18 @@ function App({ user, onLogout, onPasswordChanged }) {
             ) : section === "admin" ? (
               <ADM_Module user={user} onPasswordChanged={onPasswordChanged} />
             ) : section === "dashboard" ? (
-              <DASH_Module orders={otEnriched} expenses={gasSync.state} proyectos={proyectosSync.state} matProjects={matSync.state.projects} actDocs={actSync.state.docs} ali={aliSync.state} gv={gvSync.state} proformas={proSync.state} />
+              <DASH_Module pagos={pagSync.state} orders={otEnriched} expenses={gasSync.state} proyectos={proyectosSync.state} matProjects={matSync.state.projects} actDocs={actSync.state.docs} ali={aliSync.state} gv={gvSync.state} proformas={proSync.state} />
             ) : section === "construccion" ? (
               <CON_Module projects={proyectosSync.state} orders={otEnriched} updateProject={updateProyecto} />
+            ) : section === "pagos" ? (
+              <PAG_Module orders={otEnriched} data={pagSync.state} setData={(u) => pagSync.setState((prev) => (typeof u === "function" ? u(prev) : u))} user={user} />
             ) : section === "proformas" ? (
               <PRO_Module data={proSync.state} setData={(u) => proSync.setState((prev) => (typeof u === "function" ? u(prev) : u))} />
             ) : section === "resumen" ? (
               <ResumenModule orders={otEnriched} expenses={gasSync.state} proyectos={proyectosSync.state} matProjects={matSync.state.projects} actDocs={actSync.state.docs} ali={aliSync.state} gv={gvSync.state}
                 goTo={(key, id) => { if (key === "ordenes" && id) setOtFocus(id); setSection(key); }} />
             ) : section === "proyectos" ? (
-              <CP_Module onNewProject={goNewOrder} focusId={focusProjectId} projects={proyectosSync.state} updateProject={updateProyecto} createProject={createProyecto} deleteProject={deleteProyecto} />
+              <CP_Module pagos={pagSync.state} onNewProject={goNewOrder} focusId={focusProjectId} projects={proyectosSync.state} updateProject={updateProyecto} createProject={createProyecto} deleteProject={deleteProyecto} />
             ) : section === "materiales" ? (
               <MAT_Module onNewOT={goNewOrder} projects={matSync.state.projects} updateProject={updateMatProject} createProject={createMatProject} deleteProject={deleteMatProject} visits={matSync.state.visits} setVisits={setMatVisits} cpProjects={proyectosSync.state} />
             ) : section === "actas" ? (
